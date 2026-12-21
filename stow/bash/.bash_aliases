@@ -111,5 +111,15 @@ function claude-local {
     echo "claude-local: can't read $env_file (copy it from g01: scp g01:~/claude-local.env ~/)" >&2
     return 1
   fi
-  ( set -a; . "$env_file"; set +a; exec claude "$@" )
+  (
+    set -a; . "$env_file"; set +a
+    # Warm-up: get g01 loading the main model while you type the first prompt
+    # (a cold load is ~7 s). Goes through LiteLLM so it loads with the same
+    # context size Claude Code uses; a different size would force a reload.
+    curl -s -o /dev/null --max-time 180 "$ANTHROPIC_BASE_URL/v1/messages" \
+      -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H "content-type: application/json" \
+      -d "{\"model\":\"$ANTHROPIC_MODEL\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" &
+    disown
+    exec claude "$@"
+  )
 }
