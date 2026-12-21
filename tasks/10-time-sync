@@ -1,0 +1,37 @@
+#!/bin/bash
+# Keep the clock in sync with chrony (Ubuntu's default NTP client), with plain NTP as a fallback
+
+# Ubuntu's chrony config uses only NTS (authenticated NTP) servers. On g01's network the NTS
+# key exchange (TCP 4460) works but the NTS time packets (UDP 123, larger than plain NTP)
+# get no reply, so chrony never synchronised and the clock had drifted 74 s.
+# Plain NTP to the same servers works. The fallback below lets chrony sync either way;
+# the NTS sources are marked `prefer`, so they take over if the network starts passing them.
+
+NTP_FALLBACK_POOL="${NTP_FALLBACK_POOL:-ca.pool.ntp.org}"
+
+sudo apt-get install -y chrony
+
+sudo tee /etc/chrony/sources.d/plain-ntp-fallback.sources > /dev/null <<EOF
+# Plain (unauthenticated) NTP fallback for networks that drop NTS time packets.
+# Installed by dotfiles task 10-time-sync.
+pool ${NTP_FALLBACK_POOL} iburst maxsources 3
+EOF
+
+# chrony's default `authselectmode mix` won't select unauthenticated sources unless an
+# authenticated one is working, so unreachable NTS servers would still block the fallback.
+# `ignore` treats all sources equally; the NTS ones keep their `prefer`.
+sudo tee /etc/chrony/conf.d/plain-ntp-fallback.conf > /dev/null <<'EOF'
+# Installed by dotfiles task 10-time-sync. See /etc/chrony/sources.d/plain-ntp-fallback.sources
+authselectmode ignore
+EOF
+
+sudo timedatectl set-ntp true
+sudo systemctl restart chrony
+
+# Wait up to 60 s for the first sync (chrony steps the clock on its first updates: makestep 1 3)
+for i in $(seq 60); do
+  [[ "$(timedatectl show -p NTPSynchronized --value)" == yes ]] && break
+  sleep 1
+done
+timedatectl | grep -E 'synchronized|NTP service'
+chronyc -n sources
