@@ -36,6 +36,8 @@ model_list:
       model: ollama_chat/hf.co/bartowski/ukisai_Swift-Qwen4-35B-A3B-GGUF:IQ4_XS
       api_base: http://127.0.0.1:11434
       num_ctx: 131072
+      # Stay loaded; llm-hours.timer (task 15) unloads it outside operating hours
+      keep_alive: -1
   - model_name: qwen3.5:27b
     litellm_params:
       model: ollama_chat/qwen3.5:27b

@@ -1,0 +1,89 @@
+#!/bin/bash
+# Keep the local LLMs loaded during operating hours and unloaded outside them (requires 14-litellm-proxy)
+
+# A model loaded on the GPU keeps it at full clocks: ~60 W idle vs ~34 W with nothing loaded.
+# The timer runs hourly and 2 min after boot. Inside the hours it loads the models through
+# LiteLLM (so they load with the same settings Claude Code uses); outside them it unloads
+# everything, which also catches a late-night session that would otherwise pin a model.
+
+LLM_HOURS_START="${LLM_HOURS_START:-7}"   # inclusive, 24 h clock, local time
+LLM_HOURS_END="${LLM_HOURS_END:-23}"      # exclusive
+LLM_HOURS_MODELS="${LLM_HOURS_MODELS:-swift-qwen4 qwen3.5:4b}"  # LiteLLM model names
+
+sudo tee /usr/local/bin/llm-hours > /dev/null <<'EOF'
+#!/bin/bash
+# Usage: llm-hours [auto|load|unload]   (auto: load inside operating hours, unload outside)
+set -u
+START="${LLM_HOURS_START:-7}"
+END="${LLM_HOURS_END:-23}"
+read -r -a MODELS <<< "${LLM_HOURS_MODELS:-swift-qwen4 qwen3.5:4b}"
+OLLAMA_URL="${OLLAMA_URL:-http://127.0.0.1:11434}"
+LITELLM_URL="${LITELLM_URL:-http://127.0.0.1:4000}"
+
+mode="${1:-auto}"
+if [[ "$mode" == auto ]]; then
+  hour=$((10#$(date +%H)))
+  if (( hour >= START && hour < END )); then mode=load; else mode=unload; fi
+fi
+
+wait_for() {  # url, seconds
+  local i
+  for ((i = 0; i < $2; i++)); do curl -sf -o /dev/null "$1" && return 0; sleep 1; done
+  echo "llm-hours: $1 not reachable after $2 s" >&2
+  return 1
+}
+
+case "$mode" in
+  load)
+    wait_for "$OLLAMA_URL/api/version" 120 || exit 1
+    wait_for "$LITELLM_URL/health/liveliness" 120 || exit 1
+    for model in "${MODELS[@]}"; do
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 600 "$LITELLM_URL/v1/chat/completions" \
+        -H "Authorization: Bearer ${LITELLM_MASTER_KEY:?}" -H 'content-type: application/json' \
+        -d "{\"model\":\"$model\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}")
+      echo "llm-hours: load $model -> HTTP $code"
+    done
+    ;;
+  unload)
+    wait_for "$OLLAMA_URL/api/version" 120 || exit 1
+    curl -s "$OLLAMA_URL/api/ps" | grep -o '"name":"[^"]*"' | cut -d'"' -f4 | while read -r name; do
+      curl -s -o /dev/null "$OLLAMA_URL/api/generate" -d "{\"model\":\"$name\",\"keep_alive\":0}"
+      echo "llm-hours: unloaded $name"
+    done
+    ;;
+  *)
+    echo "usage: llm-hours [auto|load|unload]" >&2
+    exit 2
+    ;;
+esac
+EOF
+sudo chmod 755 /usr/local/bin/llm-hours
+
+sudo tee /etc/systemd/system/llm-hours.service > /dev/null <<EOF
+[Unit]
+Description=Load or unload the local LLMs for operating hours (${LLM_HOURS_START}:00-${LLM_HOURS_END}:00)
+After=ollama.service litellm.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+EnvironmentFile=/opt/litellm/.env
+Environment="LLM_HOURS_START=${LLM_HOURS_START}" "LLM_HOURS_END=${LLM_HOURS_END}" "LLM_HOURS_MODELS=${LLM_HOURS_MODELS}"
+ExecStart=/usr/local/bin/llm-hours auto
+EOF
+
+sudo tee /etc/systemd/system/llm-hours.timer > /dev/null <<'EOF'
+[Unit]
+Description=Apply LLM operating hours hourly and after boot
+
+[Timer]
+OnBootSec=2min
+OnCalendar=hourly
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now llm-hours.timer
