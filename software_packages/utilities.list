@@ -6,6 +6,7 @@ detox
 eza
 fzf
 git-delta
+hyperfine
 iat
 jq
 lnav
