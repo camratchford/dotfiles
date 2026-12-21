@@ -102,3 +102,14 @@ fi
 if [[ -x /usr/bin/kicad  ]]; then
   alias kicad="headless /usr/bin/kicad"
 fi
+
+# Claude Code on the local models served by g01 (LiteLLM -> Ollama).
+# Loads the env file in a subshell, so plain `claude` keeps using Anthropic.
+function claude-local {
+  local env_file="${CLAUDE_LOCAL_ENV:-$HOME/claude-local.env}"
+  if [[ ! -r "$env_file" ]]; then
+    echo "claude-local: can't read $env_file (copy it from g01: scp g01:~/claude-local.env ~/)" >&2
+    return 1
+  fi
+  ( set -a; . "$env_file"; set +a; exec claude "$@" )
+}
