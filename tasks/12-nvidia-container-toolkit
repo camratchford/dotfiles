@@ -1,0 +1,83 @@
+#!/bin/bash
+# Install NVIDIA Container Toolkit and configure Docker to use it (requires 11-docker)
+
+set -o pipefail
+
+sudo apt-get install -y --no-install-recommends \
+   ca-certificates \
+   curl \
+   gnupg2
+
+if [[ ! -f /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg ]]; then
+  curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+fi
+if [[ ! -f /etc/apt/sources.list.d/nvidia-container-toolkit.list ]];then
+  curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+       | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+       | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+  sudo sed -i -e '/experimental/ s/^#//g' /etc/apt/sources.list.d/nvidia-container-toolkit.list
+fi
+
+sudo apt-get update
+export NVIDIA_CONTAINER_TOOLKIT_VERSION=1.20.1-1
+sudo apt-get install -y \
+      nvidia-container-toolkit=${NVIDIA_CONTAINER_TOOLKIT_VERSION} \
+      nvidia-container-toolkit-base=${NVIDIA_CONTAINER_TOOLKIT_VERSION} \
+      libnvidia-container-tools=${NVIDIA_CONTAINER_TOOLKIT_VERSION} \
+      libnvidia-container1=${NVIDIA_CONTAINER_TOOLKIT_VERSION}
+
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+
+GPUS=()
+while IFS='\n' read -r line; do
+  if [[ $line =~ (UUID: )(GPU-.*)(\)) ]]; then
+    gpu_uuid="${BASH_REMATCH[2]}"
+    gpu_description="$line"
+    GPUS+=("$gpu_uuid" "$gpu_description")
+  fi
+done < <(nvidia-smi -L)
+
+RADIOLIST_ITEM_COUNT=$(( ${#GPUS[@]} / 2 ))
+if [[ $RADIOLIST_ITEM_COUNT -lt 1 ]]; then
+  echo "No NVIDIA GPU detected" >&2
+  exit 1
+fi
+
+# With a single GPU there is nothing to choose
+SELECTED_GPU_UUID="${GPUS[0]}"
+if [[ $RADIOLIST_ITEM_COUNT -gt 1 ]]; then
+  LINES=$(tput lines)
+  HEIGHT=$(( LINES / 2  ))
+  COLUMNS=$(tput cols)
+  WIDTH=$(( COLUMNS / 2 ))
+
+  SELECTED_GPU_UUID=$(whiptail --notags --title "GPU Select" \
+    --radiolist "Select which GPU to configure" \
+    --notags \
+    "$HEIGHT" "$WIDTH" "$RADIOLIST_ITEM_COUNT" \
+    "${GPUS[@]}" 3>&1 1>&2 2>&3
+  )
+fi
+
+
+# Watts. 150 W keeps g01's Quadro RTX 8000 within its single PCIe 8-pin -> EPS
+# adapter's rating (150 W cable + 75 W slot, with headroom for transient spikes).
+NVIDIA_POWER_LIMIT="${NVIDIA_POWER_LIMIT:-150}"
+
+# The GPU UUID stays the same if the card moves to another slot
+sudo tee /etc/systemd/system/nvidia-powerlimit.service > /dev/null <<EOF
+[Unit]
+Description=Set RTX 8000 power limit
+After=nvidia-persistenced.service
+Before=ollama.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nvidia-smi -i ${SELECTED_GPU_UUID} -pl ${NVIDIA_POWER_LIMIT}
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl enable --now nvidia-powerlimit.service
