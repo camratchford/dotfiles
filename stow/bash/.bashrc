@@ -87,10 +87,15 @@ dotsource "$HOME/.bash_aliases"
 dotsource "$HOME/.bashrc.local"
 dotsource "$HOME/.autoenv/activate.sh"
 
+# pyenv, lazy-loaded: `pyenv init -` costs ~250 ms per shell (mostly `pyenv rehash`).
+# The shims on PATH keep `python` working right away; the full init (pyenv shell,
+# completion) runs on the first `pyenv` command. Run `pyenv rehash` after installing
+# packages that add commands.
 if [[ -d "$HOME/.pyenv" ]]; then
-  export PYENV_ROOT="$HOME/.pyenv"
+  export PYENV_ROOT="$HOME/.pyenv" PYENV_SHELL=bash
   prepend-path "$PYENV_ROOT/bin"
-  eval "$(pyenv init -)"
+  prepend-path "$PYENV_ROOT/shims"
+  pyenv() { unset -f pyenv; eval "$(command pyenv init - bash --no-rehash)"; pyenv "$@"; }
 fi
 
 #######################################################################
